@@ -10,6 +10,15 @@ export class Walker {
   centre(i, j) { return [this.x0 + (i + 0.5) * this.c, this.z0 + (j + 0.5) * this.c]; }
   ok(i, j) { return i >= 0 && j >= 0 && i < this.w && j < this.h && !this.solid[j * this.w + i]; }
   okAt(x, z) { const [i, j] = this.cell(x, z); return this.ok(i, j); }
+  nearestFree(x, z) {
+    let best = null, distance = Infinity;
+    for (let j = 0; j < this.h; j++) for (let i = 0; i < this.w; i++) {
+      if (!this.ok(i, j)) continue;
+      const [a, b] = this.centre(i, j), d = (a - x) ** 2 + (b - z) ** 2;
+      if (d < distance) { best = [a, b]; distance = d; }
+    }
+    return best;
+  }
   nearest(i, j) {
     if (this.ok(i, j)) return [i, j];
     for (let r = 1; r < 8; r++) {

@@ -21,7 +21,9 @@ export const wetDay = d => { const w = weatherOf(d); return w === 'rain' || w ==
 export const SEASON_EVENTS = {};
 
 // ---------- crops: 3 per season, real growing times ----------
+export const STARTER = 'starter_turnip';
 export const CROPS = {
+  [STARTER]: { name: 'Starter turnip', grow: 3 * MIN, yield: 2 },
   spinach:     { name: 'Spinach',      season: 'winter', grow: 30 * MIN,  yield: 3, seed: 6 },
   napa:        { name: 'Napa cabbage', season: 'winter', grow: 60 * MIN,  yield: 2, seed: 10 },
   daikon:      { name: 'Daikon',       season: 'winter', grow: 120 * MIN, yield: 2, seed: 16 },
@@ -46,6 +48,7 @@ export const CROPS = {
 };
 // food value (what a villager eats) and selling price of everything that goes in the store
 export const GOODS = {
+  [STARTER]: [1, 3],
   spinach: [1, 3], napa: [2, 7], daikon: [3, 12], turnip: [1, 3], cabbage: [2, 7], strawberry: [1, 5],
   cucumber: [1, 3], corn: [2, 7], watermelon: [6, 24], eggplant: [1, 3], sweetpotato: [2, 7], pumpkin: [6, 24],
   persimmon: [1, 3], egg: [1, 4], milk: [2, 8], wool: [0, 10], wood: [0, 2], stone: [0, 2],
@@ -78,7 +81,7 @@ export const MEALS = {
 for (const [k, m] of Object.entries(MEALS)) GOODS[k] = [0, Math.max(2, Math.round((m.price || m.st / 2) / 2))];
 export const SHOP_ITEMS = { stall: ['fertilizer'] }, ITEM_PRICE = { fertilizer: 6 };
 // eating what you grew or gathered gives a little stamina
-export const RAW = { persimmon: 6, strawberry: 5, watermelon: 20, tomato: 5, carrot: 4, cucumber: 4, pea: 3, peanut: 3, honey: 8, milk: 6, goat_milk: 6, buffalo_milk: 8 };
+export const RAW = { [STARTER]: 5, persimmon: 6, strawberry: 5, watermelon: 20, tomato: 5, carrot: 4, cucumber: 4, pea: 3, peanut: 3, honey: 8, milk: 6, goat_milk: 6, buffalo_milk: 8 };
 export const VEG = ['spinach', 'napa', 'daikon', 'turnip', 'cabbage', 'cucumber', 'corn', 'eggplant', 'pumpkin', 'choysum', 'garlic', 'pea', 'carrot', 'chili', 'tomato', 'taro'];
 export const eatValue = k => MEALS[k]?.st || RAW[k] || 0;
 export function eat(S, k) {
@@ -207,7 +210,7 @@ export function newGame(now, world) {
   const S = {
     v: 1, t: now, real: Date.now(), speed: 1, created: now,
     coins: 120, wood: 0, stone: 0, store: { persimmon: 6 }, fodder: 8, seeds: { [seasonCrops(now)[0]]: 6 },
-    stamina: STAMINA, restored: {}, wild: true,      // v4: a new game starts in the abandoned village
+    stamina: STAMINA, restored: {}, wild: true, quest: 0, // v4: a new game starts in the abandoned village
     tools: { hoe: 1, can: 1, axe: 1, hammer: 1, sickle: 1 },
     nodes: {},               // id -> state of trees, rocks, fruit trees and grass tufts
     plots: world.plots.map(() => ({ s: 'grass' })),
@@ -217,6 +220,35 @@ export function newGame(now, world) {
     nextId: 2, day: dayOf(now), hungry: false, fed: true, newcomerAt: 0, log: [], furniture: { bed: now }, sold: {},
   };
   return S;
+}
+// A missing quest field is an older save. Only a deliberately new hamlet starts the chain.
+export function updateQuest(S, action) {
+  const cleared = prefix => Object.keys(S.nodes).some(id => id.startsWith(prefix));
+  if (S.quest === 0 && cleared('wl')) {
+    S.quest = 1;
+    note(S, 'Granny Mei: Good work! Clear a rubble pile for stone.');
+  }
+  if (S.quest === 1 && cleared('wr')) {
+    S.quest = 2;
+    S.seeds[STARTER] = 1;
+    S.hand = 'seed:' + STARTER;
+    S.wood += 7; S.stone += 2;
+    note(S, 'Granny Mei gave you a starter turnip seed, 7 wood and 2 stone.');
+  }
+  if (S.quest === 2 && action === 'plant') S.quest = 3;
+  if (S.quest === 3 && action === 'harvest') {
+    S.quest = 4;
+    S.coins += 12;
+    note(S, 'Granny Mei gave you 12 coins for your first harvest.');
+  }
+  if (S.quest === 4 && S.restored.home) {
+    S.quest = 5;
+    note(S, 'Granny Mei: Your home is ready! The bridges will open the market stall across the river.');
+  }
+  if (S.quest === 5 && S.restored.bridge) {
+    S.quest = 6;            // done: the goal line goes away once the market is reachable
+    note(S, 'Granny Mei: The bridges are open. Take your harvest to the market stall across the river!');
+  }
 }
 export const seasonCrops = (t, shop = true) => Object.keys(CROPS).filter(k => CROPS[k].season === seasonOf(t) && (shop || !CROPS[k].shop));
 
@@ -238,7 +270,7 @@ export function pay(S, cost) {
 export const note = (S, text) => { S.log.unshift({ t: S.t, text }); S.log.length = Math.min(S.log.length, 30); S._news = (S._news || []).concat(text); };
 
 // crop growth: a plot grows only during days when it was watered, rained on, or a farmer was on the job
-export function plotWatered(S, p, d) { return p.wet === d || wetDay(d) || (S.farmerDays || {})[d]; }
+export function plotWatered(S, p, d) { return p.crop === STARTER || p.wet === d || wetDay(d) || (S.farmerDays || {})[d]; }
 export function growPlot(S, p, t) {
   if (p.s !== 'planted' || p.ripe) return;
   const c = CROPS[p.crop];
@@ -280,7 +312,7 @@ function step(S, t0, t1, world) {
   if (farmer) { S.farmerDays = S.farmerDays || {}; S.farmerDays[S.day] = 1; }
   for (const p of S.plots) {
     growPlot(S, p, t1);
-    if (farmer && p.ripe) { const c = CROPS[p.crop]; add(S, p.crop, c.yield); S.plots[S.plots.indexOf(p)] = { s: 'tilled' }; }
+    if (farmer && p.ripe) { const c = CROPS[p.crop]; add(S, p.crop, c.yield); if (p.crop === STARTER) updateQuest(S, 'harvest'); S.plots[S.plots.indexOf(p)] = { s: 'tilled' }; }
   }
   if (herder) for (const a of S.animals) if (ready(S, a, t1)) { add(S, ANIMALS[a.kind].gives, 1); a.prodAt = t1 + ANIMALS[a.kind].every; }
   // a newcomer arrives when there is a free cottage and food to spare
@@ -420,7 +452,15 @@ export function fmtLeft(ms) {
 export function serialize(S) { const { _news, ...rest } = S; return JSON.stringify({ ...rest, real: Date.now() }); }
 export function revive(json, world) {
   const S = JSON.parse(json);
-  if (!S || S.v !== 1) return null;
+  if (!S || S.v !== 1 || !Number.isFinite(S.t) || !Number.isInteger(S.day) || !(Math.abs(dayOf(S.t) - S.day) <= 2)) return null;
+  const record = o => o && typeof o === 'object' && !Array.isArray(o);
+  if (![S.store, S.seeds, S.tools, S.nodes].every(record) || !Array.isArray(S.log)) return null;
+  if (!Array.isArray(S.plots) || !S.plots.every(p => p && ['grass', 'tilled', 'planted'].includes(p.s) &&
+  (p.s !== 'planted' || (Object.hasOwn(CROPS, p.crop) && Number.isFinite(p.last) && Number.isFinite(p.prog))))) return null;
+  if (!Array.isArray(S.houses) || !S.houses.every(h => h && ['done', 'empty', 'building'].includes(h.s))) return null;
+  if (!Array.isArray(S.villagers) || !S.villagers.every(v => v && person(v.id) && Object.hasOwn(JOBS, v.job) && S.houses[v.house])) return null;
+  if (!Array.isArray(S.animals) || !S.animals.every(a => a && Object.hasOwn(ANIMALS, a.kind))) return null;
+  if (!Array.isArray(S.player) || S.player.length !== 2 || !S.player.every(Number.isFinite)) delete S.player;
   while (S.plots.length < world.plots.length) S.plots.push({ s: 'grass' });
   while (S.houses.length < world.houses.length) S.houses.push({ s: 'empty' });
   S.furniture = S.furniture || {};

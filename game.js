@@ -88,13 +88,17 @@ let ui = null;
 
 async function load() {
   const names = ['scenery', 'buildings', 'villagers', 'animals', 'crops', 'items', 'villagers2', 'villagers3', 'furniture', 'animals2', 'pets', 'buildings2', 'landscape', 'items3', 'hero_poses', 'crops2', 'ruins', 'items4', 'houses'];
-  const metas = await Promise.all([json('village_layout.json', 31000), json('assets/hero.json', 100), ...names.map(n => json(`assets/${n}.json`, 800))]);
+  const [metas, imgs, room] = await Promise.all([
+    Promise.all([json('village_layout.json', 31000), json('assets/hero.json', 100), ...names.map(n => json(`assets/${n}.json`, 800))]),
+    Promise.all([image('assets/hero.webp', 300000), image('assets/grass.webp', 200000).catch(() => null),
+    ...names.map(n => image(`assets/${n}.webp`, 300000))]),
+    image('assets/room.webp', 60000).catch(() => null),
+  ]);
   [L, heroMeta] = metas;
-  const imgs = await Promise.all([image('assets/hero.webp', 300000), image('assets/grass.webp', 200000).catch(() => null),
-    ...names.map(n => image(`assets/${n}.webp`, 300000))]);
   [heroImg, grassImg] = imgs;
   names.forEach((n, k) => { for (const [s, m] of Object.entries(metas[k + 2])) SPR[(n.startsWith('items') ? 'i_' : n === 'hero_poses' ? 'hp_' : '') + s] = { img: imgs[k + 2], m }; });
-  roomImg = await image('assets/room.webp', 60000).catch(() => null);
+  SPR[M.STARTER] = SPR.turnip;
+  roomImg = room;
   extendLayout(L);
   W = buildWorld(L);
   walker = new Walker(L.walk);
@@ -131,6 +135,9 @@ const footOf = o => o.hw ? [o.x - o.hw, o.x + o.hw, o.z - o.hd, o.z + o.hd] : [o
 function canPlace(kind, x, z, self) {
   const [SX, SZ] = L.size, w = kind === 'plot' ? .92 : self.w, d = kind === 'plot' ? .9 : self.d;
   const box = kind === 'plot' ? [x - w / 2, x + w / 2, z - d / 2, z + d / 2] : [x - w / 2, x + w / 2, z - d, z];
+  const covers = (px, pz) => px >= box[0] - .15 && px <= box[1] + .15 && pz >= box[2] - .15 && pz <= box[3] + .15;
+  if (kind === 'bld' && covers(hero.x, hero.z)) return 'Step away before placing a building there.';
+  if (kind === 'bld' && covers(...L.spawn)) return 'Leave the village entrance clear.';
   if (box[0] < .3 || box[1] > SX - .8 || box[2] < .4 || box[3] > SZ - .6) return 'That is too close to the edge of the map.';
   const mine = self && footOf(self), inMine = (px, pz) => mine && px >= mine[0] - .3 && px <= mine[1] + .3 && pz >= mine[2] - .3 && pz <= mine[3] + .3;
   for (let pz = box[2]; pz <= box[3] + 1e-6; pz += .25) for (let px = box[0]; px <= box[1] + 1e-6; px += .25) {
@@ -295,7 +302,27 @@ function paintGround() {
   const c = ground.c; c.width = Math.round(w * GPX); c.height = Math.round(d * GPX * K);
   const g = c.getContext('2d');
   const P = (x, z) => [(x - x0) * GPX, (z - z0) * GPX * K];      // world → ground pixels
-  const blob = (x, z, rx, rz, style, blur = 0) => { const [px, py] = P(x, z); g.save(); g.filter = blur ? `blur(${blur}px)` : 'none'; g.fillStyle = style; g.beginPath(); g.ellipse(px, py, rx * GPX, rz * GPX * K, 0, 0, 7); g.fill(); g.restore(); };
+  // Rasterize soft marks in a small reusable canvas. Applying a filter to every mark
+  // on the full map forces software renderers to allocate and blur huge surfaces.
+  const scratch = document.createElement('canvas'), stamp = scratch.getContext('2d');
+  const soft = (x0, y0, x1, y1, blur, draw) => {
+    if (!blur) { g.save(); draw(g); g.restore(); return; }
+    const pad = Math.ceil(blur * 3);
+    const left = Math.floor(x0) - pad, top = Math.floor(y0) - pad;
+    scratch.width = Math.ceil(x1) + pad - left;
+    scratch.height = Math.ceil(y1) + pad - top;
+    stamp.setTransform(1, 0, 0, 1, -left, -top);
+    stamp.filter = `blur(${blur}px)`;
+    draw(stamp);
+    g.drawImage(scratch, left, top);
+  };
+  const blob = (x, z, rx, rz, style, blur = 0) => {
+    const [px, py] = P(x, z), a = rx * GPX, b = rz * GPX * K;
+    soft(px - a, py - b, px + a, py + b, blur, layer => {
+      layer.fillStyle = style;
+      layer.beginPath(); layer.ellipse(px, py, a, b, 0, 0, 7); layer.fill();
+    });
+  };
   seed = 11;
   if (grassImg) {
     const t = document.createElement('canvas'), ts = Math.round(4 * GPX);
@@ -324,17 +351,19 @@ function paintGround() {
   pathSig = JSON.stringify(S?.paths || null);
   const has = new Set(tiles.map(([x, z]) => x + ',' + z));
   const lane = (rad, style, blur) => {
-    g.save(); g.fillStyle = style; g.strokeStyle = style; g.filter = blur ? `blur(${blur}px)` : 'none';
+    const a = rad * GPX, b = a * K;
     for (const [x, z] of tiles) {
+      blob(x, z, rad, rad, style, blur);
       const [px, py] = P(x, z);
-      g.beginPath(); g.ellipse(px, py, rad * GPX, rad * GPX * K, 0, 0, 7); g.fill();
       for (const [dx, dz] of [[1, 0], [0, 1]]) if (has.has((x + dx) + ',' + (z + dz))) {
         const [qx, qy] = P(x + dx, z + dz);
-        g.lineWidth = rad * 2 * GPX * (dz ? 1 : K); g.lineCap = 'butt';
-        g.beginPath(); g.moveTo(px, py); g.lineTo(qx, qy); g.stroke();
+        soft(px - a, py - b, qx + a, qy + b, blur, layer => {
+          layer.fillStyle = style;
+          if (dz) layer.fillRect(px - a, py, 2 * a, qy - py);
+          else layer.fillRect(px, py - b, qx - px, 2 * b);
+        });
       }
     }
-    g.restore();
   };
   lane(0.5, 'rgba(70,90,30,0.35)', 6);
   lane(0.44, '#a98455', 0);
@@ -935,6 +964,13 @@ function render(t, dt) {
     else if (th.k === 'vrail') { const [, a] = toScreen(0, th.z0), [, b] = toScreen(0, th.z1); drawVRail(sx, a, b, th.door); }
   }
   drawFx(dt);
+  if (!place && S.quest < 5) {
+    const goal = questTarget();
+    if (goal) {
+      const [x, y] = toScreen(goal.x, goal.z);
+      if (x > 0 && y > 0 && x < vw && y < vh) bubble(x, y - PX * .7, '!', t);
+    }
+  }
   if (place?.kind === 'fence' || place?.kind === 'demolish') drawFenceMode();
   if (place?.kind === 'path') drawPathMode();
   if (place?.at && place.kind !== 'fence') {           // where the thing being placed would go
@@ -1053,7 +1089,8 @@ const SLEEP = 2.6; let sleepT = 0;
 function sleep() {
   if (!S.furniture?.bed) return toast('You need a bed to sleep in.');
   ui.close(); sleepT = SLEEP;
-  setTimeout(() => { S.stamina = M.maxStamina(S); dirty(); toast('You slept well. Your stamina is full again.'); }, SLEEP * 500);
+  const state = S;
+  setTimeout(() => { if (S !== state) return; S.stamina = M.maxStamina(S); dirty(); toast('You slept well. Your stamina is full again.'); }, SLEEP * 500);
 }
 // fix up a ruin: pay, hammer away, and the village grows
 function restoreIt(k) {
@@ -1063,6 +1100,7 @@ function restoreIt(k) {
   const spot = { home: W.home, granary: W.granary, pen: W.barn, bridge: { x: 20.6, z: BRIDGE.z } }[k];
   const go = () => {
     face(spot.x, spot.z - .3);
+    if (!M.canPay(S, R.cost)) return toast(`Restoring ${R.name.toLowerCase()} takes ${cost}.`);
     if (!tire(M.TIRE.restore)) return;
     swing('i_hammer', 4, () => chips(spot.x, spot.z - .3, '#a2723f', 10), () => {
       const again = !!S.razed?.[k];
@@ -1070,6 +1108,7 @@ function restoreIt(k) {
       chips(spot.x, spot.z - .3, '#f5d76e', 24); floatText(spot.x, spot.z, 'i_hammer', 'Restored!');
       toast(`${R.name} ${k === 'bridge' ? 'are' : 'is'} ${again ? 'rebuilt' : 'restored'}! ${R.does}`);
       layoutWorld();
+      M.updateQuest(S);
       dirty();
     });
   };
@@ -1077,12 +1116,31 @@ function restoreIt(k) {
   const [tx, tz] = k === 'bridge' ? [20.7, BRIDGE.z] : [spot.x, spot.z + .45];
   walkTo(tx, tz, { x: tx, z: tz, go });
 }
+const unreachable = () => toast('That spot is out of reach. Try another way.');
+function questTarget() {
+  if (S.quest === 4) return W.home;
+  if (S.quest === 5) return S.restored.bridge ? TOWN.find(o => o.id === 'stall') : { x: 20.7, z: BRIDGE.z };
+  if (S.quest === 3) return W.plots.find(p => S.plots[p.i].crop === M.STARTER);
+  if (S.quest === 2) return W.plots.find(p => p.i === 5 && S.plots[p.i].s !== 'planted')
+    || W.plots.find(p => S.plots[p.i].s !== 'planted');
+    let goal, distance = Infinity;
+    for (const n of nodes) if (n.kind === ['log', 'rubble'][S.quest] && !S.nodes[n.id]) {
+      const d = Math.hypot(n.x - hero.x, n.z - hero.z);
+      if (d < distance) { goal = n; distance = d; }
+    }
+    return goal;
+  }
+  function guideQuest() {
+    const goal = questTarget();
+    if (goal) walkTo(goal.x, goal.z + .45, { go: () => {} });
+    else toast('Make room on a farm plot for your starter seed.');
+  }
 function walkTo(x, z, job) {
   const p = walker.findPath([hero.x, hero.z], [x, z]);
-  hero.job = job || null;
-  if (p.length < 2) { path = []; marker = null; return true; }
-  path = p.slice(1); marker = job ? null : path[path.length - 1];
-  return true;
+  path = p.slice(1); marker = job ? null : path.at(-1);
+  hero.job = p.length && job ? { x, z, ...job } : null;
+  if (!p.length) unreachable();
+  return !!p.length;
 }
 function face(x, z) { if (Math.hypot(x - hero.x, z - hero.z) > .05) hero.dir = heroDir(x - hero.x, z - hero.z); if (Math.abs(x - hero.x) > .02) hero.lastSide = Math.sign(x - hero.x); }
 // swing a tool n times, then finish
@@ -1166,6 +1224,7 @@ function work(nd) {
   const hitFx = { tree: '#a2723f', rock: '#b8b0a2', fruit: '#e8761e', grass: '#7cb342', hive: '#f5b631' };
   const done = (k, n) => () => {
     S.nodes[nd.id] = { at: S.t }; if (k === 'fodder') S.fodder += n; else M.add(S, k, n);
+    M.updateQuest(S);
     floatText(nd.x, nd.z, k === 'fodder' ? 'tuft' : 'i_' + k, '+' + n); chips(nd.x, nd.z, hitFx[nd.kind], 12); dirty();
   };
   const hit = () => { nd.shake = now; chips(nd.x, nd.z, hitFx[nd.kind]); };
@@ -1222,15 +1281,16 @@ function tend(p) {
       if (!S.seeds[crop]) return;
       S.seeds[crop]--; if (!S.seeds[crop]) delete S.seeds[crop];
       S.plots[p.i] = { s: 'planted', crop, prog: 0, last: S.t, wet: -1 };
+      M.updateQuest(S, crop === M.STARTER ? 'plant' : null);
       floatText(p.x, p.z, crop, M.CROPS[crop].name); dirty();
-      if (!M.wetDay(day)) toast(`Planted ${M.CROPS[crop].name.toLowerCase()}. Tap it again to water it, so it grows today.`);
+      if (crop !== M.STARTER && !M.wetDay(day)) toast(`Planted ${M.CROPS[crop].name.toLowerCase()}. Tap it again to water it, so it grows today.`);
     });
   }
   if (st.ripe) {
     const ps = reach(p, 'sickle').filter(q => S.plots[q.i].ripe);
     if (!tire(M.TIRE.harvest)) return;
     return swing('i_sickle', 1, soil, () => {
-      for (const q of ps) { const c = S.plots[q.i].crop, n = M.CROPS[c].yield; M.add(S, c, n); floatText(q.x, q.z, c, '+' + n); S.plots[q.i] = { s: 'tilled' }; }
+      for (const q of ps) { const c = S.plots[q.i].crop, n = M.CROPS[c].yield; M.add(S, c, n); M.updateQuest(S, c === M.STARTER ? 'harvest' : null); floatText(q.x, q.z, c, '+' + n); S.plots[q.i] = { s: 'tilled' }; }
       dirty();
     });
   }
@@ -1273,41 +1333,115 @@ const lift = e => {
 cv.addEventListener('pointerup', lift); cv.addEventListener('pointercancel', lift);
 cv.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.min(1.8, Math.max(.6, zoom * (e.deltaY > 0 ? .9 : 1.1))); }, { passive: false });
 
-// ---------- saving: on this device, and to the person's own Claude storage when the page has it ----------
-let isDirty = false, lastSave = 0, cloud = null, cloudBusy = false, lastCloud = -1e9;
-const dirty = () => { isDirty = true; };
-function localSave(text) { try { localStorage.setItem(M.SAVE_KEY, text); } catch { /* storage may be off in this view */ } }
-function localLoad() { try { return localStorage.getItem(M.SAVE_KEY); } catch { return null; } }
-function save(force) {
-  if (!S) return;
-  const text = M.serialize(S); localSave(text); lastSave = performance.now(); isDirty = false;
-  if (cloud && !cloudBusy && (force || performance.now() - lastCloud > 20000)) {
-    cloudBusy = true; lastCloud = performance.now();
-    Promise.resolve().then(() => cloud.doc.set({ json: text, savedAt: Date.now() })).catch(() => {}).finally(() => { cloudBusy = false; });
-  }
+// ---------- saving: on this device and in the player's Claude storage when available ----------
+const BACKUP_KEY = M.SAVE_KEY + '-backup';
+let expectedSave = null, lastSave = 0, saveQueued = false, changes = 0;
+let cloud = null, cloudBusy = false, lastCloud = -Infinity, saveStatus = '';
+const status = text => { saveStatus = text; ui?.saveStatus(text); };
+function readSave(text) {
+  try { return text && M.revive(text, W); } catch { return null; }
 }
-function start(text) {
-  let R = null;
-  try { R = text && M.revive(text, W); } catch { R = null; }
-  if (R) { const away = Math.max(0, Date.now() - (R.real || Date.now())); R.speed = 1; R._news = []; S = R; layoutWorld(); M.advance(S, S.t + away, W); S._news = []; }
-  else S = M.newGame(Date.now(), W);
+function localLoad() {
+  try {
+    expectedSave = localStorage.getItem(M.SAVE_KEY);
+    const primary = readSave(expectedSave);
+    if (primary) return primary;
+    const backup = readSave(localStorage.getItem(BACKUP_KEY));
+    if (backup) status('Loaded backup save');
+    else if (expectedSave) status('Could not read the device save');
+    return backup;
+  } catch { status('Device save unavailable'); return null; }
+}
+function writeDevice(text, replace) {
+  try {
+    const current = localStorage.getItem(M.SAVE_KEY);
+    if (!replace && current !== expectedSave) {
+      status('Another tab saved. Reload to keep saving.');
+      return false;
+    }
+    if (readSave(current)) localStorage.setItem(BACKUP_KEY, current);
+    else if (current && !localStorage.getItem(M.SAVE_KEY + '-unreadable')) localStorage.setItem(M.SAVE_KEY + '-unreadable', current); // keep a save this version can't read instead of losing it
+    localStorage.setItem(M.SAVE_KEY, text);
+    expectedSave = text;
+    status('');
+  } catch { status('Device save failed. Export a copy.'); }
+  // Cloud storage can still save if localStorage is blocked.
+  return true;
+}
+const serialize = () => M.serialize({ ...S, player: [hero.x, hero.z] });
+function save(force = false, replace = false) {
+  if (!S) return;
+  lastSave = performance.now();
+  const state = S, text = serialize();
+  const write = () => {
+    if (state !== S || !writeDevice(text, replace)) return;
+    if (cloud && !cloudBusy && (force || performance.now() - lastCloud > 20000)) {
+      cloudBusy = true; lastCloud = performance.now();
+      Promise.resolve().then(() => cloud.doc.set({ json: text, savedAt: Date.now() })).catch(() => {}).finally(() => { cloudBusy = false; });
+    }
+  };
+  // The lock makes the read/check/backup/write sequence atomic across tabs.
+  if (navigator.locks) return navigator.locks.request(M.SAVE_KEY, write).catch(() => status('Device save failed. Export a copy.'));
+  write();
+}
+function dirty() {
+  changes++;
+  if (saveQueued) return;
+  saveQueued = true;
+  queueMicrotask(() => { saveQueued = false; save(); });
+}
+function start(saved) {
+  if (!saved) resetLayout(W, L);
+  S = saved || M.newGame(Date.now(), W);
+  if (saved) {
+    const away = Number.isFinite(saved.real) ? Math.max(0, Date.now() - saved.real) : 0;
+    S.speed = 1;
+    M.advance(S, S.t + away, W);
+    S._news = [];
+  }
   S.real = Date.now();
-  folks.clear(); beasts.clear(); place = null;
+  folks.clear(); beasts.clear(); place = null; path = []; marker = null; sleepT = 0;
+  Object.assign(hero, { job: null, anim: null, moving: false, vel: [0, 0] });
+  ui?.placing(null);
   layoutWorld();
+  const xy = S.player || L.spawn;
+  [hero.x, hero.z] = walker.okAt(...xy) ? xy : walker.nearestFree(...xy) || L.spawn;
+  first = true;
+}
+function exportSave() {
+  const url = URL.createObjectURL(new Blob([serialize()], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = 'hamlet-life-save.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function importSave(file) {
+  let saved;
+  try { if (file.size <= 2 * 1024 * 1024) saved = readSave(await file.text()); } catch { /* show the same error for unreadable files */ }
+  if (!saved) return toast('Choose a valid Hamlet Life save file.');
+  if (!confirm('Replace this hamlet with the imported save? A device backup will be kept when storage is available.')) return;
+  start(saved);
+  ui.close(); ui.refresh();
+  await save(true, true);
+  toast(saveStatus ? 'Save loaded for this session.' : 'Your hamlet was imported.');
 }
 
 async function connectCloud() {
   try {
     if (!globalThis.claude?.use) return;
+    const opening = S, initialChanges = changes;
     const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
     if (!db || !user) return;
     const id = await user.id(); if (!id) return;
     const doc = db.doc(`data/users/${id}/save`);
     const snap = await doc.get();
-    if (snap.exists && !snap.metadata?.fromCache) {
-      const d = snap.data(), mine = (() => { try { return JSON.parse(localLoad() || 'null'); } catch { return null; } })();
-      if (d?.json && (!mine || (d.savedAt || 0) > (mine.real || 0) + 5000)) { start(d.json); ui.refresh(); toast('Your hamlet was loaded from your Claude account.'); }
-    } else if (snap.metadata?.fromCache) return;         // can't tell what's stored, so don't overwrite it
+    if (snap.metadata?.fromCache) return;
+    if (snap.exists && S === opening && changes === initialChanges) {
+      const d = snap.data(), remote = readSave(d?.json);
+      const local = readSave(expectedSave);
+      if (remote && (!local || (d.savedAt || 0) > (local.real || 0) + 5000)) {
+        start(remote); ui.refresh(); toast('Your hamlet was loaded from your Claude account.');
+      }
+    }
     cloud = { doc };
     save(true);
   } catch { cloud = null; }
@@ -1315,15 +1449,16 @@ async function connectCloud() {
 
 // ---------- game loop ----------
 let now = 0, sinceSweep = 0;
-function update(dt) {
-  // the clock: game time runs at real speed, or faster in test mode
-  M.advance(S, S.t + dt * 1000 * (S.speed || 1), W);
+function update(dt, elapsed) {
+  // The simulation uses elapsed time. Only movement and animation cap their frame step.
+  M.advance(S, S.t + elapsed * (S.speed || 1), W);
   if (S._news?.length) { for (const n of S._news) toast(n); S._news = []; dirty(); }
   if ((sinceSweep += dt) > 5) { sinceSweep = 0; sweepNodes(); }
   if (sleepT > 0) sleepT = Math.max(0, sleepT - dt);
   // the village grows: announce each new level and each shop that reopens
   const lv = M.levelOf(S), open = TOWN.filter(o => M.OPENS[o.id] && M.isOpen(S, o.id)).map(o => o.id);
-  if (S.lvSeen === undefined) { S.lvSeen = lv; S.openSeen = open; }
+  if (S.lvSeen === undefined) S.lvSeen = lv;
+  if (!S.openSeen) S.openSeen = open;
   if (lv > S.lvSeen) { toast(`The village has grown to level ${lv}!`); S.lvSeen = lv; dirty(); }
   for (const id of open) if (!S.openSeen.includes(id)) { S.openSeen.push(id); toast(`The ${TOWN.find(o => o.id === id).name.toLowerCase()} across the river has reopened.`); dirty(); }
   const a = hero.anim;
@@ -1333,7 +1468,7 @@ function update(dt) {
     if (a.t >= SWING * a.n) { hero.anim = null; a.onDone?.(); }
   }
   let dx = 0, dz = 0;
-  if (!a) {
+  if (!a && !cv.inert) {
     if (keys.has('a') || keys.has('arrowleft')) dx--;
     if (keys.has('d') || keys.has('arrowright')) dx++;
     if (keys.has('w') || keys.has('arrowup')) dz--;
@@ -1369,12 +1504,13 @@ function update(dt) {
     if (nd !== hero.dir && (hero.turnT = (hero.turnT || 0) + dt) > .06) { hero.dir = nd; hero.turnT = 0; } else if (nd === hero.dir) hero.turnT = 0;
     if (Math.abs(v[0]) > .05) hero.lastSide = Math.sign(v[0]);
     if (moved > sp * dt * .2) { hero.moving = sp > .25; hero.dist += moved; hero.frame = Math.floor(hero.dist / .24) % 4; }
-    else if (path.length && moved < 1e-4) { path = []; marker = null; v[0] = v[1] = 0; }       // stuck against something
+    else if (path.length && moved < 1e-4) { if (!hero.job) unreachable(); path = []; marker = null; v[0] = v[1] = 0; } // stuck against something
   } else if (!len) { v[0] = v[1] = 0; }
   // arrived: do the job that the walk was for
   if (!path.length && hero.job && !hero.anim) {
     const j = hero.job; hero.job = null;
-    if (j.x === undefined || Math.hypot(j.x - hero.x, j.z - hero.z) < 2.4) j.go();
+    if (Math.hypot(j.x - hero.x, j.z - hero.z) < 2.4) j.go();
+    else unreachable();
   }
   updateFolk(dt); updateBeasts(dt);
   // camera follows the hero
@@ -1384,13 +1520,14 @@ function update(dt) {
   const fx = clamp(hero.x, -1 + halfW, SX + .5 - halfW), fz = clamp(hero.z - .6, -1.5 + halfH, SZ + 1.6 - halfH);
   const tx = fx * PX - vw / 2, ty = fz * PX * K - vh / 2;
   if (first) { camX = tx; camY = ty; first = false; } else { camX += (tx - camX) * Math.min(1, dt * 6); camY += (ty - camY) * Math.min(1, dt * 6); }
-  if (isDirty ? performance.now() - lastSave > 3000 : performance.now() - lastSave > 15000) save();
+  if (performance.now() - lastSave > 15000) save();
 }
 
 // the bits of the game that the menus use
 const G = {
   get S() { return S; }, get W() { return W; }, M, iconAt, dirty, save: () => save(true),
-  reset() { S = null; layoutWorld(); S = M.newGame(Date.now(), W); layoutWorld(); folks.clear(); beasts.clear(); place = null; [hero.x, hero.z] = L.spawn; path = []; hero.job = null; hero.anim = null; save(true); ui.refresh(); },
+  reset() { start(null); save(true); ui.refresh(); },
+  exportSave, importSave, guideQuest,
   get place() { return place; }, set place(v) { place = v; }, NEW_PLOT,
   get ui() { return ui; }, sleep, restoreIt, relayout: () => layoutWorld(), get layout() { return L; }, hero, tap, use, tappables: () => tappables, toScreen, nodes, walkTo, townsfolk, critters, goodIcon, get room() { return roomImg; }, pathTiles, get groundCanvas() { return ground?.c; }, SPR, goFish,
 };
@@ -1399,11 +1536,15 @@ globalThis.__hamlet = G;
 load().then(() => {
   start(localLoad());
   ui = makeUI(G);
+  ui.saveStatus(saveStatus);
   document.getElementById('load').classList.add('gone');
+  addEventListener('storage', e => {
+    if (e.key === M.SAVE_KEY && e.newValue !== expectedSave) status('Another tab saved. Reload to keep saving.');
+  });
   addEventListener('pagehide', () => save(true));
   document.addEventListener?.('visibilitychange', () => { if (document.visibilityState === 'hidden') save(true); });
   setTimeout(connectCloud, 0);
   let last = performance.now();
-  const loop = n => { const dt = Math.min(.05, (n - last) / 1000); last = n; now = n / 1000; update(dt); render(now, dt); ui.tick(); requestAnimationFrame(loop); };
+  const loop = n => { const elapsed = Math.max(0, n - last), dt = Math.min(.05, elapsed / 1000); last = n; now = n / 1000; update(dt, elapsed); render(now, dt); ui.tick(); requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
 }).catch(e => { document.getElementById('err').textContent = 'The village could not load: ' + e.message; console.error(e); });

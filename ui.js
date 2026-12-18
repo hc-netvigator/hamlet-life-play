@@ -26,10 +26,10 @@ export function makeUI(G) {
   // stamina bar and village level
   const stFill = $('i'), stText = $('b'), stBar = $('span', 'stbar', stFill), stChip = $('div', 'chip stamina', icon('i_stamina', 24), stBar, stText);
   stChip.title = 'Stamina: every job uses some. It comes back slowly by itself (1 point every 2 minutes), or faster when you sleep or eat.';
-  const lvChip = $('button', 'chip lv'); lvChip.type = 'button'; lvChip.addEventListener('click', e => { e.stopPropagation(); open('hamlet'); });
+  const lvChip = $('div', 'chip lv');
   res.prepend(stChip, lvChip);
   const menuBtn = btn('Hamlet', () => open('hamlet'), 'menu'), buildBtn = btn('Build', () => open('buildmode'), 'menu');
-  top.append(date, res, buildBtn, menuBtn);
+  top.append($('div', 'topline', date, menuBtn), res);
   // bottom: messages, the seed pouch and the tools
   const toasts = $('div', 'toasts'), bottom = $('div', 'bottom'), seedChip = $('button', 'chip seed'), tools = $('div', 'tools');
   seedChip.type = 'button'; seedChip.title = 'What you are holding. Tap to open your bag.';
@@ -37,24 +37,38 @@ export function makeUI(G) {
   const bagBtn = btn('Bag', () => open('bag'), 'bagbtn'); bagBtn.prepend(icon('i_bag', 26));
   const eatBtn = btn('Eat', () => eatHeld(), 'go eatbtn'); eatBtn.hidden = true;
   const handBox = $('div', 'hand', bagBtn, seedChip, eatBtn);
+  const toolsBtn = btn('Tools', () => open('home', 'tools'), 'toolsbtn');
   for (const k of Object.keys(M.TOOLS)) {
-    const b = $('button', 'tool', icon('i_' + k, 30), $('i')); b.type = 'button'; b.dataset.k = k;
+    const b = $('button', 'tool', icon('i_' + k, 30), $('i')); b.type = 'button'; b.dataset.k = k; b.setAttribute('aria-label', M.TOOLS[k].name);
     b.addEventListener('click', e => { e.stopPropagation(); const T = M.TOOLS[k], lv = S().tools[k]; toast(`${T.name}, level ${lv}: ${T.use.toLowerCase()}. ${T.lv[lv - 1]}.${lv < 3 ? ' The blacksmith in town can upgrade it.' : ''}`); });
     tools.append(b);
   }
   // while something is being placed: what to do, and a way to stop
   const placeBar = $('div', 'placebar'); placeBar.hidden = true;
+  const goal = $('div', 'goal');
+  const goalText = $('span');
+  const goToGoal = btn('Go', () => G.guideQuest(), 'go');
+  goToGoal.setAttribute('aria-label', 'Walk toward the next goal');
+  goal.append(goalText, goToGoal);
+  const saved = $('div', 'save-status'); saved.hidden = true; saved.setAttribute('role', 'status');
+  function saveStatus(text) { saved.textContent = text; saved.hidden = !text; }
   function placing(text, ...extra) {
-    if (!text) { placeBar.hidden = true; G.place = null; return; }
-    placeBar.replaceChildren($('span', null, text), ...extra, btn('Done', () => placing(null), 'go'));
-    placeBar.hidden = false;
+    bottom.classList.toggle('editing', !!text);
+    placeBar.hidden = !text;
+    buildBtn.hidden = !!text;
+    if (!text) { G.place = null; return; }
+    placeBar.replaceChildren($('span', null, text), $('div', 'place-actions', ...extra, btn('Done', () => placing(null), 'go')));
   }
-  bottom.append(placeBar, handBox, tools);
-  // the menu sheet
-  const sheet = $('div', 'sheet'), sheetIn = $('div', 'sheet-in');
+  bottom.append(saved, goal, $('div', 'bottom-main', handBox, tools, toolsBtn), $('div', 'buildbar', buildBtn, placeBar));
+  const sheet = $('div', 'sheet'), sheetIn = $('div', 'sheet-in'), game = document.getElementById('game');
+  sheetIn.setAttribute('role', 'dialog'); sheetIn.setAttribute('aria-modal', 'true');
+  sheetIn.setAttribute('aria-labelledby', 'sheet-title'); sheetIn.tabIndex = -1;
   sheet.append(sheetIn); sheet.hidden = true;
   sheet.addEventListener('pointerdown', e => e.stopPropagation());
-  root.append(top, toasts, bottom, sheet);
+  const saveFile = $('input'); saveFile.type = 'file'; saveFile.accept = '.json,application/json'; saveFile.hidden = true;
+  saveFile.addEventListener('change', () => { const file = saveFile.files[0]; saveFile.value = ''; if (file) G.importSave(file); });
+  root.append(top, toasts, bottom, sheet, saveFile);
+  new ResizeObserver(() => root.style.setProperty('--bottom-height', bottom.offsetHeight + 'px')).observe(bottom);
 
   // ---------- what the hero holds: picked from the bag ----------
   const seedKinds = () => Object.keys(S().seeds).filter(k => S().seeds[k] > 0);
@@ -110,13 +124,42 @@ export function makeUI(G) {
     stFill.style.width = Math.round(st / mx * 100) + '%'; stText.textContent = `${st}/${mx}`; stChip.classList.toggle('warn', st < 15);
     lvChip.textContent = `Village level ${M.levelOf(s)}`;
     drawSeed();
+    const starter = s.plots.find(p => p.crop === M.STARTER);
+    const goalMessage = [
+      'Granny Mei: Clear the fallen log by the path.',
+      'Granny Mei: Break a rubble pile for stone.',
+      'Granny Mei: Till a plot, then plant her starter turnip.',
+      starter?.ripe ? 'Granny Mei: Harvest your starter turnip.' : `Starter turnip ready in ${M.fmtLeft(M.CROPS[M.STARTER].grow - (starter?.prog || 0))}.`,
+      `Repair your home · ${s.wood}/12 wood · ${s.stone}/6 stone`,
+      s.restored.bridge ? 'The market stall is open across the river.' : 'Next: Restore the bridges to open the market stall.',
+    ][s.quest];
+    goal.hidden = !goalMessage;
+    if (goalMessage && goalText.textContent !== goalMessage) goalText.textContent = goalMessage;
     if (!sheet.hidden && !dragging && panel !== 'inside' && n - lastPanel > 2000 && n - lastPress > 800) render();
   }
 
   // ---------- menus ----------
-  let panel = null, arg = null, tab = 'store', lastPanel = 0, lastPress = 0, resetArm = 0;
+  let panel = null, arg = null, tab = 'store', lastPanel = 0, lastPress = 0, resetArm = 0, opener = null;
+  const modal = active => { for (const el of [top, bottom, game]) el.inert = active; };
+  const focusable = () => [...sheetIn.querySelectorAll('button:not([disabled])')];
   sheet.addEventListener('pointerdown', () => { lastPress = performance.now(); }, true);
-  function open(p, a) { panel = p; arg = a; if (p === 'home') tab = a || 'store'; sheet.hidden = false; sheet.classList.toggle('full', p === 'inside'); render(); }
+  sheet.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key !== 'Tab') return;
+    const buttons = focusable(), index = buttons.indexOf(document.activeElement);
+    if (index < 0 || (e.shiftKey ? index === 0 : index === buttons.length - 1)) {
+      e.preventDefault();
+      (buttons[e.shiftKey ? buttons.length - 1 : 0] || sheetIn).focus();
+    }
+  });
+  function open(p, a) {
+    if (sheet.hidden) opener = document.activeElement;
+    if (G.place) placing(null);
+    panel = p; arg = a; if (p === 'home') tab = a || 'store';
+    sheet.hidden = false; sheet.classList.toggle('full', p === 'inside');
+    modal(true); render();
+    (focusable()[0] || sheetIn).focus({ preventScroll: true });
+  }
   // the shared lists: goods to sell (at a price multiplier), seeds in season, tool upgrades
   const sellRows = (keys, mult = 1, label = 'sells for') => keys.map(k => {
     const [food, price] = M.GOODS[k], n = M.have(S(), k), p = Math.round(price * mult);
@@ -159,7 +202,7 @@ export function makeUI(G) {
     const out = [], h = held();
     if (h) {
       const k = h.k, ev = M.eatValue(k);
-      const what = h.t === 'seed' ? `Tap a tilled plot to plant it. ${M.CROPS[k].name} grows in ${M.fmtLeft(M.CROPS[k].grow)} in ${M.SEASON_NAMES[M.CROPS[k].season].toLowerCase()}.`
+      const what = h.t === 'seed' ? `Tap a tilled plot to plant it. ${M.CROPS[k].name} grows in ${M.fmtLeft(M.CROPS[k].grow)}${k === M.STARTER ? ' without watering' : ' in ' + M.SEASON_NAMES[M.CROPS[k].season].toLowerCase()}.`
         : k === 'fertilizer' ? 'Tap a growing crop to feed it: it jumps half an hour ahead.'
         : ev ? `Eat it for +${ev} stamina.` : '';
       out.push($('div', 'heldrow', row(itemIcon(h.t, k), `Holding: ${itemName(h.t, k)}${h.t === 'tool' ? '' : ' ×' + countOf(h.t, k)}`, what,
@@ -236,10 +279,17 @@ export function makeUI(G) {
     elder: () => { const s = S(), se = M.seasonOf(s.t), d = M.dayOf(s.t); return [`"It is ${M.SEASON_NAMES[se].toLowerCase()} now, and the weather today is ${M.weatherOf(d)}. ${{ winter: 'Snow lies on the trees. Spinach, napa, choy sum and garlic grow now.', spring: 'The blossom is out. Plant turnips, cabbage, strawberries, snow peas and carrots.', summer: 'Long hot days. Cucumbers, corn, watermelons, chilies and tomatoes love it.', autumn: 'The maples turn red. Time for eggplant, sweet potato, pumpkin, peanuts and taro.' }[se]} You brought this town back to life, young one."`, []]; },
     girl: () => [`"The ducks love the pond! You can buy ducklings, goats, pigs and a water buffalo at home. Your cat and dog like to be patted too."`, []],
   };
-  function close() { panel = null; sheet.hidden = true; sheet.classList.remove('full'); }
+  function close() {
+    if (sheet.hidden) return;
+    panel = null; sheet.hidden = true; sheet.classList.remove('full'); modal(false);
+    if (opener && opener !== document.body && opener.getClientRects().length) opener.focus({ preventScroll: true });
+    else game.focus({ preventScroll: true });
+    opener = null;
+  }
   const after = ok => { G.dirty(); render(); return ok; };
   function head(title, sub) {
-    const h = $('div', 'head', $('div', null, $('h2', null, title), sub ? $('p', 'sub', sub) : null), btn('Close', close, 'x'));
+    const titleEl = $('h2', null, title); titleEl.id = 'sheet-title';
+    const h = $('div', 'head', $('div', null, titleEl, sub ? $('p', 'sub', sub) : null), btn('Close', close, 'x'));
     return h;
   }
   const row = (ic, title, sub, ...right) => $('div', 'row', ic ? icon(ic, 40) : null, $('div', 'grow', $('b', null, title), sub ? $('small', null, sub) : null), ...right);
@@ -286,7 +336,10 @@ export function makeUI(G) {
         const n = M.cozy(s), all = Object.keys(M.FURNITURE).length;
         body.push($('p', 'note', n ? `Your home has ${n} of ${all} pieces of furniture. Have more made at the workshop in town, across the river.` : 'Your room is bare. The workshop in town, across the river, makes furniture from wood, stone and coins.'));
         body.push(roomCanvas());
-        body.push(btn('Go to the workshop', () => { close(); G.walkTo(26.6, 17.35, { x: 26.6, z: 17.35, go: () => open('workshop') }); }, 'go'));
+        if (M.isOpen(s, 'workshop')) body.push(btn('Go to the workshop', () => {
+          close(); G.walkTo(26.6, 17.35, { go: () => { if (M.isOpen(S(), 'workshop')) open('workshop'); } });
+        }, 'go'));
+        else body.push($('p', 'note', 'The workshop opens at village level 4 after the bridges are restored.'));
       }
     } else if (panel === 'npc') {
       const f = G.townsfolk.find(f => f.id === arg); if (!f) return close();
@@ -298,7 +351,7 @@ export function makeUI(G) {
       const own = s.furniture, n = M.cozy(s), all = Object.keys(M.FURNITURE).length;
       const fixed = !!s.restored.home, mx = M.maxStamina(s);
       body.push(head('Inside your home', !fixed ? 'The roof leaks and the walls lean, but the old bed still works' : n ? `${n} of ${all} pieces · drag a piece to move it` : 'Buy furniture and decorations below, then drag them where you like'));
-      if (!fixed) body.push(row('ruin_home', `Fix up your home: ${cost(M.RESTORE.home.cost)}`, M.RESTORE.home.does, btn('Restore', () => { close(); G.restoreIt('home'); }, M.canPay(s, M.RESTORE.home.cost) ? 'go' : 'dim')));
+      if (!fixed) body.push(row('ruin_home', `Fix up your home: ${cost(M.RESTORE.home.cost)}`, M.RESTORE.home.does, btn('Restore', () => G.restoreIt('home'), M.canPay(s, M.RESTORE.home.cost) ? 'go' : 'dim')));
       body.push(roomCanvas(fixed));
       body.push($('div', 'btns', btn(`Sleep in your bed (${Math.round(s.stamina)}/${mx})`, () => { close(); G.sleep(); }, 'go'), btn('Store, seeds, tools and animals', () => open('home')), btn('Go outside', close)));
       body.push($('h3', null, 'Cook'));
@@ -325,7 +378,7 @@ export function makeUI(G) {
       body.push($('p', 'note', R.does));
       if (!done) {
         for (const [k, n] of Object.entries(R.cost)) body.push(row(k === 'coins' ? 'i_coins' : 'i_' + k, `${M.goodName(k)[0].toUpperCase() + M.goodName(k).slice(1)}: ${M.have(s, k)} of ${n}`, k === 'wood' ? 'Chop trees and fallen logs with the axe' : k === 'stone' ? 'Break rocks and rubble with the hammer' : 'Sell crops and goods in the store'));
-        body.push(btn(again ? 'Rebuild it' : 'Restore it', () => { close(); G.restoreIt(arg); }, M.canPay(s, R.cost) ? 'go big' : 'dim big'));
+        body.push(btn(again ? 'Rebuild it' : 'Restore it', () => G.restoreIt(arg), M.canPay(s, R.cost) ? 'go big' : 'dim big'));
       }
     } else if (panel === 'buildmode') {
       body.push(head('Build and arrange', 'Move, take down or rebuild your buildings, fences and farm plots'));
@@ -391,18 +444,25 @@ export function makeUI(G) {
       body.push($('h3', null, `Village plan · level ${lv}`));
       body.push($('p', 'note', 'Each building you restore and each new family raises the village level, and the old shops in town reopen one by one.'));
       for (const [k, R] of Object.entries(M.RESTORE)) body.push(row(k === 'bridge' ? 'ruin_bridge' : k === 'pen' ? 'ruin_shed' : 'ruin_' + k, R.name, s.restored[k] ? 'Restored' : `${cost(R.cost)} · ${R.does}`,
-        s.restored[k] ? $('small', 'full', 'Done') : btn('Restore', () => { close(); G.restoreIt(k); }, M.canPay(s, R.cost) ? 'go' : 'dim')));
+        s.restored[k] ? $('small', 'full', 'Done') : btn('Restore', () => G.restoreIt(k), M.canPay(s, R.cost) ? 'go' : 'dim')));
       const SHOPN = { stall: 'Market stall', store: 'General store', teahouse: 'Teahouse', workshop: 'Workshop', forge: 'Forge', pavilion: 'Herbal pavilion', temple: 'Temple' };
       body.push($('div', 'mini', Object.entries(M.OPENS).map(([k, l]) => `${SHOPN[k] || k}: ${M.isOpen(s, k) ? 'open' : `level ${l}${!s.restored.bridge ? ', after the bridges' : ''}`}`).join(' · ')));
       if (s.log.length) { body.push($('h3', null, 'Recent news')); for (const l of s.log.slice(0, 5)) body.push($('div', 'mini', l.text)); }
+      body.push($('h3', null, 'Save on this device'));
+      body.push($('div', 'btns', btn('Export save', G.exportSave), btn('Import save', () => saveFile.click())));
       body.push($('h3', null, 'Game clock'));
       body.push($('p', 'note', 'Everything runs on real time: crops, animals and buildings keep growing while the game is closed. Test speed runs the clock 60 times faster, so you can see a day pass in 24 minutes.'));
       body.push($('div', 'btns', btn('Real time', () => { s.speed = 1; after(true); }, s.speed === 1 ? 'on' : ''), btn('Test speed ×60', () => { s.speed = 60; after(true); }, s.speed === 60 ? 'on' : '')));
       body.push($('div', 'btns', btn(Date.now() - resetArm < 4000 ? 'Tap again to start over' : 'Start a new game', () => { if (Date.now() - resetArm < 4000) { resetArm = 0; G.reset(); close(); toast('A new game has started.'); } else { resetArm = Date.now(); render(); } }, 'warn')));
     }
+    const previous = focusable(), focused = document.activeElement, index = previous.indexOf(focused);
     sheetIn.replaceChildren(...body);
+    if (index >= 0) {
+      const buttons = focusable(), same = buttons[index];
+      (same?.textContent === focused.textContent ? same : buttons[0] || sheetIn).focus({ preventScroll: true });
+    }
   }
   function refresh() { seedShown = ''; tick(); if (!sheet.hidden) render(); }
-  toast(S().wild ? 'The old village is overgrown. Clear weeds, logs and rubble, then restore your home, the granary and the bridges to town.' : 'Tap trees, rocks, fruit, plots and animals to work. Cross the bridge to the market town, and tap the water to fish.');
-  return { toast, open, close, tick, seed, held, refresh, placing };
+  if (S().quest === undefined) toast(S().wild ? 'The old village is overgrown. Clear weeds, logs and rubble, then restore your home, the granary and the bridges to town.' : 'Tap trees, rocks, fruit, plots and animals to work. Cross the bridge to the market town, and tap the water to fish.');
+  return { toast, open, close, tick, seed, held, refresh, placing, saveStatus };
 }

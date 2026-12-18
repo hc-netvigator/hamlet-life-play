@@ -2,25 +2,29 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hamlet Life</title>
 <meta name="claude:search" content="Hamlet Life is a cozy 2.5D farming village game that runs in the browser on real time. You walk a village boy around a hamlet, chop trees, break rocks, pick persimmons, till, plant, water and harvest seasonal crops, and keep chickens, sheep and cows. Food in the store feeds the villagers, wood and stone build cottages, and newcomers move in who can be hired as woodcutters, farmers, foragers and herders. Seasons follow the real calendar in Asia, rain waters the crops, tools can be upgraded, and progress is saved.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root{color-scheme:light;--leaf:#2f5a1f;--cream:#fff8e6;--sun:#f5b631}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%;overflow:hidden;background:#4e7a2c;font:16px/1.4 "Baloo 2",system-ui,sans-serif;color:var(--cream);-webkit-user-select:none;user-select:none;touch-action:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#4e7a2c;font:16px/1.4 "Baloo 2",system-ui,sans-serif;color:var(--cream);-webkit-user-select:none;user-select:none}
 canvas{display:block;width:100%;height:100%;outline:none}
+#game{touch-action:none}
 #ui{position:fixed;inset:0;pointer-events:none;font-size:15px}
 #ui .ico{display:block;flex:none}
-.top{position:absolute;left:8px;right:8px;top:max(8px,env(safe-area-inset-top));display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
+.top{position:absolute;left:8px;right:8px;top:max(8px,env(safe-area-inset-top));display:grid;gap:6px}
+.topline{display:flex;gap:8px;align-items:center}
 .res{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 auto}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px 3px 5px;border-radius:999px;background:rgba(40,58,24,.78);color:var(--cream);font-weight:700;line-height:1.2;box-shadow:0 2px 6px rgba(20,30,10,.25);white-space:nowrap}
 .chip b{font-weight:800}
 .chip.warn{background:rgba(150,52,20,.88)}
-.date{padding:5px 12px;flex:1 1 100%}
+.date{padding:5px 12px;flex:1}
 .btn{pointer-events:auto;font:inherit;font-weight:800;border:0;border-radius:12px;padding:8px 13px;background:#fff1cf;color:#3b2a12;cursor:pointer;box-shadow:0 2px 0 #b9935a;white-space:nowrap}
+.btn,.seed,.tool,.tile{min-width:44px;min-height:44px}
+.btn[hidden]{display:none}
 .btn:active{transform:translateY(1px);box-shadow:0 1px 0 #b9935a}
 .btn:focus-visible,.tool:focus-visible,.seed:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 .btn.go{background:var(--sun);box-shadow:0 2px 0 #b07a12}
@@ -29,10 +33,18 @@ canvas{display:block;width:100%;height:100%;outline:none}
 .btn.warn{background:#f6d6c8;color:#7a2410;box-shadow:0 2px 0 #c98a70}
 .btn.big{width:100%;padding:12px;font-size:18px;margin-top:8px}
 .menu{background:var(--sun);box-shadow:0 2px 0 #b07a12;margin-left:auto}
-.toasts{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(max(10px,env(safe-area-inset-bottom)) + 62px);width:min(560px,calc(100% - 20px));display:flex;flex-direction:column;gap:6px;align-items:center}
+.toasts{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(max(10px,env(safe-area-inset-bottom)) + var(--bottom-height, 64px) + 6px);z-index:2;width:min(560px,calc(100% - 20px));display:flex;flex-direction:column;gap:6px;align-items:center}
 .toast{background:rgba(255,248,230,.96);color:#2f3a1c;font-weight:700;padding:8px 14px;border-radius:14px;box-shadow:0 3px 10px rgba(20,30,10,.3);transition:opacity .45s,transform .45s;text-align:center;max-width:100%}
 .toast.out{opacity:0;transform:translateY(6px)}
-.bottom{position:absolute;left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));display:flex;gap:8px;align-items:flex-end;justify-content:space-between}
+.bottom{position:absolute;left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.bottom-main,.buildbar{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.bottom.editing .bottom-main{display:none}
+.goal,.save-status{justify-self:start;background:#fff8e6;color:#2f3a1c;border-radius:12px;padding:6px 8px 6px 12px;font-weight:800;max-width:100%}
+.goal{display:flex;gap:10px;align-items:center;line-height:1.2}
+.goal[hidden],.save-status[hidden]{display:none}
+.toolsbtn{display:none}
+.hand .seed{min-width:44px}
+.seed b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seed{pointer-events:auto;font:inherit;border:0;cursor:pointer;padding:5px 12px 5px 6px}
 .tools{display:flex;gap:4px;background:rgba(40,58,24,.7);border-radius:16px;padding:4px}
 .hand{display:flex;gap:6px;align-items:center;pointer-events:auto}
@@ -42,23 +54,25 @@ canvas{display:block;width:100%;height:100%;outline:none}
 .stbar{display:inline-block;width:78px;height:10px;border-radius:6px;background:rgba(255,255,255,.22);overflow:hidden}
 .stbar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#f39a1e,#ffd34d);transition:width .3s}
 .chip.stamina.warn .stbar i{background:#ff6a3a}
-.chip.lv{pointer-events:auto;font:inherit;font-weight:700;border:0;cursor:pointer;background:rgba(120,70,20,.85)}
+.chip.lv{background:rgba(120,70,20,.85)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px;margin:6px 0 4px}
 .tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 4px 6px;border:2px solid #eadfc2;border-radius:12px;background:#fffaf0;font:inherit;font-size:12px;font-weight:700;color:#4a4a2a;cursor:pointer;line-height:1.15;text-align:center}
 .tile.on{border-color:#f5b631;background:#fff1c9;box-shadow:0 0 0 2px rgba(245,182,49,.35)}
 .tile i{position:absolute;top:3px;right:5px;font-style:normal;font-size:12px;background:#4b6a2b;color:#fff;border-radius:9px;padding:0 6px}
 .heldrow .row{border-top:0;background:#fff1c9;border-radius:12px;padding:8px}
 @media(max-width:430px){.stbar{width:48px}.bagbtn{padding:4px 8px 4px 4px}}
-.tool{pointer-events:auto;position:relative;width:42px;height:42px;border:0;border-radius:12px;background:rgba(255,248,230,.16);display:grid;place-items:center;cursor:pointer;padding:0}
+.tool{pointer-events:auto;position:relative;width:44px;height:44px;border:0;border-radius:12px;background:rgba(255,248,230,.16);display:grid;place-items:center;cursor:pointer;padding:0}
 .tool i{position:absolute;right:1px;bottom:0;font-style:normal;font-size:10px;font-weight:800;color:var(--cream);text-shadow:0 1px 2px #000}
-.sheet{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;pointer-events:auto;background:rgba(20,30,10,.25)}
+.sheet{position:absolute;z-index:1;inset:0;display:flex;align-items:flex-end;justify-content:center;pointer-events:auto;background:rgba(20,30,10,.25)}
 .sheet[hidden]{display:none}
 .sheet.full{align-items:stretch;background:rgba(20,30,10,.55)}
 .sheet.full .sheet-in{width:min(1500px,100%);max-height:none;height:100%;border-radius:0}
 .sheet.full canvas.room{width:min(100%,calc((100vh - 120px) * 1.5));margin:6px auto 8px}
 @media(max-width:700px){.sheet.full canvas.room{width:calc(100% + 32px);margin:6px -16px 8px;border-radius:0}}
 canvas.room.live{touch-action:none;cursor:grab}
-.placebar{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#fff8e6;color:#2f3a1c;border-radius:14px;padding:8px 12px;margin:0 8px 8px;box-shadow:0 3px 10px rgba(20,30,10,.3);font-weight:600;pointer-events:auto}
+.placebar{width:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff8e6;color:#2f3a1c;border-radius:14px;padding:8px 12px;font-weight:700;pointer-events:auto}
+.placebar span{flex:1 1 130px}
+.place-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .placebar[hidden]{display:none}
 .sheet-in{width:min(560px,100%);max-height:78vh;overflow:auto;background:#fff8e6;color:#2f3a1c;border-radius:20px 20px 0 0;padding:14px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px rgba(20,30,10,.3)}
 .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
@@ -77,7 +91,14 @@ canvas.room.live{touch-action:none;cursor:grab}
 .mini{font-size:13px;font-weight:600;color:#5a5a3c;padding:2px 0}
 .who{display:flex;gap:10px;align-items:center}
 canvas.room{width:100%;height:auto;border-radius:12px;margin:8px 0;display:block;box-shadow:0 2px 8px rgba(40,30,10,.25)}
-@media(max-width:430px){.chip{font-size:13px;padding:2px 8px 2px 4px}.tool{width:36px;height:36px}#ui .tool .ico{width:26px!important;height:26px!important}}
+@media(max-width:650px){
+  .tools{display:none}.toolsbtn{display:block}
+  .chip{font-size:13px;padding:2px 6px 2px 4px}
+  .res{gap:4px}.res .ico{width:16px!important;height:16px!important}
+  .stbar{display:none}.date{white-space:normal}
+  .hand{flex:1}.seed{overflow:hidden}
+  .goal{font-size:13px}
+}
 #load{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(#bfe0f7,#e9f3c8);color:var(--leaf);transition:opacity .5s}
 #load.gone{opacity:0;pointer-events:none}
 #load h1{margin:0;font-size:clamp(36px,8vw,52px);line-height:1.05;font-weight:800}
