@@ -194,7 +194,7 @@ export const JOBS = {
   none:   { name: 'Resting',     does: 'Not working' },
   wood:   { name: 'Woodcutter',  does: '+6 wood an hour',              rate: 6 },
   stone:  { name: 'Quarry hand', does: '+4 stone an hour',             rate: 4 },
-  farm:   { name: 'Farmer',      does: 'Waters every crop daily and brings in ripe ones' },
+  farm:   { name: 'Farmer',      does: 'Plants and replants tilled plots with in-season seeds from your bag, waters daily, and puts the harvest in storage' },
   forage: { name: 'Forager',     does: '+3 persimmons and +4 grass an hour', rate: 3 },
   herd:   { name: 'Herder',      does: 'Collects eggs, wool and milk' },
 };
@@ -284,6 +284,49 @@ export function growPlot(S, p, t) {
 }
 export const stageOf = p => p.ripe ? 4 : Math.min(3, Math.floor(p.prog / CROPS[p.crop].grow * 4));
 
+export function plantCrop(S, i, crop, t = S.t) {
+  if (S.plots[i].s !== 'tilled' || !(S.seeds[crop] > 0)) return false;
+  if (--S.seeds[crop] === 0) delete S.seeds[crop];
+  S.plots[i] = { s: 'planted', crop, prog: 0, last: t, wet: -1 };
+  if (crop === STARTER) updateQuest(S, 'plant');
+  return true;
+}
+
+export function harvestCrop(S, i) {
+  const p = S.plots[i];
+  if (p.s !== 'planted' || !p.ripe) return 0;
+  const n = CROPS[p.crop].yield;
+  add(S, p.crop, n);
+  if (p.crop === STARTER) updateQuest(S, 'harvest');
+  S.plots[i] = { s: 'tilled' };
+  return n;
+}
+
+// The clock calls this for one calendar day at a time. Step at harvest times
+// so offline catch-up replants in the same order as live play.
+function farmPlots(S, from, until) {
+  S.farmerDays = S.farmerDays || {};
+  S.farmerDays[S.day] = 1;
+  const season = seasonOf(from);
+  const crops = Object.keys(S.seeds).filter(crop => CROPS[crop]?.season === season);
+  let cropIndex = 0;
+  for (let t = from; t < until;) {
+    let next = until;
+    for (let i = 0; i < S.plots.length; i++) {
+      harvestCrop(S, i);
+      while (cropIndex < crops.length && !S.seeds[crops[cropIndex]]) cropIndex++;
+      if (cropIndex < crops.length) plantCrop(S, i, crops[cropIndex], t);
+      const p = S.plots[i];
+      if (p.s === 'planted') next = Math.min(next, t + Math.max(1, CROPS[p.crop].grow - p.prog));
+    }
+    for (let i = 0; i < S.plots.length; i++) {
+      growPlot(S, S.plots[i], next);
+      harvestCrop(S, i);
+    }
+    t = next;
+  }
+}
+
 // ---------- the clock: advance the whole hamlet to game time t1 ----------
 export function advance(S, t1, world) {
   while (S.t < t1) {
@@ -309,11 +352,8 @@ function step(S, t0, t1, world) {
     }
   }
   const farmer = !S.hungry && S.villagers.some(v => v.job === 'farm'), herder = !S.hungry && S.villagers.some(v => v.job === 'herd');
-  if (farmer) { S.farmerDays = S.farmerDays || {}; S.farmerDays[S.day] = 1; }
-  for (const p of S.plots) {
-    growPlot(S, p, t1);
-    if (farmer && p.ripe) { const c = CROPS[p.crop]; add(S, p.crop, c.yield); if (p.crop === STARTER) updateQuest(S, 'harvest'); S.plots[S.plots.indexOf(p)] = { s: 'tilled' }; }
-  }
+  if (farmer) farmPlots(S, t0, t1);
+  else for (const p of S.plots) growPlot(S, p, t1);
   if (herder) for (const a of S.animals) if (ready(S, a, t1)) { add(S, ANIMALS[a.kind].gives, 1); a.prodAt = t1 + ANIMALS[a.kind].every; }
   // a newcomer arrives when there is a free cottage and food to spare
   if (S.newcomerAt && t1 >= S.newcomerAt) {

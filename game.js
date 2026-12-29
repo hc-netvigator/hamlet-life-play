@@ -1278,19 +1278,20 @@ function tend(p) {
     if (!crop) return toast(`You have no seeds. Buy some at home, or look for old seeds among the weeds.`);
     if (!tire(M.TIRE.plant)) return;
     return swing('i_seedbag', 1, null, () => {
-      if (!S.seeds[crop]) return;
-      S.seeds[crop]--; if (!S.seeds[crop]) delete S.seeds[crop];
-      S.plots[p.i] = { s: 'planted', crop, prog: 0, last: S.t, wet: -1 };
-      M.updateQuest(S, crop === M.STARTER ? 'plant' : null);
+      if (!M.plantCrop(S, p.i, crop)) return;
       floatText(p.x, p.z, crop, M.CROPS[crop].name); dirty();
       if (crop !== M.STARTER && !M.wetDay(day)) toast(`Planted ${M.CROPS[crop].name.toLowerCase()}. Tap it again to water it, so it grows today.`);
     });
   }
   if (st.ripe) {
-    const ps = reach(p, 'sickle').filter(q => S.plots[q.i].ripe);
+    const plots = reach(p, 'sickle').map(q => [q, S.plots[q.i]]).filter(([, crop]) => crop.ripe);
     if (!tire(M.TIRE.harvest)) return;
     return swing('i_sickle', 1, soil, () => {
-      for (const q of ps) { const c = S.plots[q.i].crop, n = M.CROPS[c].yield; M.add(S, c, n); M.updateQuest(S, c === M.STARTER ? 'harvest' : null); floatText(q.x, q.z, c, '+' + n); S.plots[q.i] = { s: 'tilled' }; }
+      for (const [q, crop] of plots) {
+        if (S.plots[q.i] !== crop) continue;
+        const n = M.harvestCrop(S, q.i);
+        if (n) floatText(q.x, q.z, crop.crop, '+' + n);
+      }
       dirty();
     });
   }
@@ -1298,7 +1299,7 @@ function tend(p) {
   if (ui.held()?.k === 'fertilizer' && S.store.fertilizer > 0) {          // fertiliser in hand: the crop jumps ahead by half an hour
     if (!tire(M.TIRE.fertilize)) return;
     return swing('i_fertilizer', 1, () => chips(p.x, p.z, '#c9a46a', 8), () => {
-      if (!(S.store.fertilizer > 0)) return;
+      if (S.plots[p.i] !== st || !(S.store.fertilizer > 0)) return;
       S.store.fertilizer--; M.growPlot(S, st, S.t); st.prog = Math.min(c.grow, st.prog + 30 * M.MIN); if (st.prog >= c.grow) st.ripe = true;
       floatText(p.x, p.z, 'i_fertilizer', st.ripe ? 'Ripe!' : '+30 min'); dirty();
     });
